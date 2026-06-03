@@ -2,7 +2,53 @@
 
 
 
-NeuralRetail is an enterprise-grade AI-powered retail analytics platform built using Streamlit, XGBoost, Scikit-Learn, Pandas, NumPy, and Plotly. The platform provides advanced business intelligence capabilities including demand forecasting, customer segmentation, churn prediction, inventory optimization, price elasticity analysis, MLOps monitoring, and executive reporting.
+NeuralRetail is an enterprise-grade AI-powered retail analytics platform built using Streamlit, XGBoost, Scikit-Learn, Pandas, NumPy, and Plotly. The platform provides advanced business intelligence capabilities including demand forecasting, customer segmentation, churn prediction, inventory optimizatio# 🧠 NeuralRetail AI
+
+An AI-powered retail intelligence platform that leverages Machine Learning, Predictive Analytics, and Interactive Dashboards to help businesses optimize inventory, forecast demand, analyze customer behavior, and make data-driven decisions.
+
+## 🌐 Live Application
+
+**🚀 Live Demo:** https://neuralretail-ai-ahcszk6eqlcbbbzungrtwf.streamlit.app/
+
+## 📂 GitHub Repository
+
+**Source Code:** https://github.com/Kundana76/NeuralRetail-AI
+
+## ✨ Key Features
+
+* 📊 Advanced Retail Analytics Dashboard
+* 🤖 AI-Powered Demand Forecasting
+* 📦 Inventory Optimization
+* 👥 Customer Segmentation & Insights
+* 📈 Sales Trend Analysis
+* 🔍 Business Intelligence Reporting
+* ⚡ Real-Time Data Visualization
+* 🎯 Predictive Decision Support System
+
+## 🛠️ Technology Stack
+
+* Python
+* Streamlit
+* Pandas
+* NumPy
+* Scikit-Learn
+* Plotly
+* Machine Learning
+* Data Analytics
+
+## 🚀 Run Locally
+
+```bash
+git clone https://github.com/Kundana76/NeuralRetail-AI.git
+cd NeuralRetail-AI
+pip install -r requirements.txt
+streamlit run neuralretail_app.py
+```
+
+## 🌍 Deployment
+
+This application is deployed on Streamlit Community Cloud and can be accessed through the live demo link above.
+n, price elasticity analysis, MLOps monitoring, and executive reporting.
 
 
 
