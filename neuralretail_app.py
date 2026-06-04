@@ -1,7 +1,7 @@
 """
 ╔══════════════════════════════════════════════════════════════╗
 ║         NeuralRetail — AI Sales Intelligence Platform        ║
-║                      v1.0 Enterprise                         ║
+║                      v1.1 Enterprise                         ║
 ║                                                              ║
 ║  SINGLE FILE. Run:  streamlit run neuralretail_app.py        ║
 ╚══════════════════════════════════════════════════════════════╝
@@ -59,6 +59,12 @@ h1,h2,h3{{font-family:'Space Grotesk',sans-serif!important;color:{C['text']}!imp
 hr{{border-color:{C['border']}!important;}}
 div[data-testid="metric-container"]{{background:{C['card']}!important;border:1px solid {C['border']}!important;border-radius:14px!important;padding:1rem!important;}}
 [data-testid="stMetricLabel"]{{color:{C['muted']}!important;font-size:11px!important;text-transform:uppercase!important;letter-spacing:.06em!important;}}
+/* Date input styling */
+.stDateInput>div>div{{background:{C['card']}!important;border:1px solid {C['border']}!important;border-radius:10px!important;color:{C['text']}!important;}}
+input[type="date"]{{background:{C['card']}!important;color:{C['text']}!important;border:none!important;}}
+/* Download button */
+.stDownloadButton>button{{background:linear-gradient(135deg,{C['secondary']},{C['info']})!important;color:#111!important;
+  border:none!important;border-radius:10px!important;font-weight:700!important;}}
 </style>
 """, unsafe_allow_html=True)
 
@@ -73,11 +79,10 @@ def generate_all_data():
     base_price  = dict(zip(categories,[1200,450,380,520,290,95]))
     cities      = ["Mumbai","Delhi","Bangalore","Hyderabad","Chennai","Pune","Kolkata"]
 
-    # ── Sales ──────────────────────────────────────────────────────────────
     rows=[]
     start=datetime(2023,1,1)
     cids=[f"C{i:04d}" for i in range(1,1001)]
-    for d in range(730):                           # 2 years
+    for d in range(730):
         dt=start+timedelta(days=d)
         wk=dt.weekday()
         wb=1.35 if wk>=5 else 1.0
@@ -97,17 +102,17 @@ def generate_all_data():
                     Returns=int(np.random.random()<.04),
                 ))
     sales=pd.DataFrame(rows)
+    sales["Date"]=pd.to_datetime(sales["Date"])
 
-    # ── Customers ──────────────────────────────────────────────────────────
     ref=pd.Timestamp("2025-01-01")
     custs=[]
     for cid in cids:
         cs=sales[sales.Customer_ID==cid]
         if len(cs)==0: continue
-        rec=(ref-pd.to_datetime(cs.Date.max())).days
+        rec=(ref-cs.Date.max()).days
         freq=len(cs)
         mon=round(cs.Revenue.sum(),2)
-        tenure=(ref-pd.to_datetime(cs.Date.min())).days
+        tenure=(ref-cs.Date.min()).days
         churn=1 if rec>120 and freq<10 else 0
         cp=float(np.clip(rec/280-freq/80+np.random.normal(0,.06),0,1))
         custs.append(dict(
@@ -126,7 +131,6 @@ def generate_all_data():
         ))
     custs=pd.DataFrame(custs)
 
-    # ── Daily series ────────────────────────────────────────────────────────
     daily=(sales.groupby("Date")["Revenue"].sum()
                .reset_index().rename(columns={"Date":"ds","Revenue":"y"}))
     daily=daily.sort_values("ds").reset_index(drop=True)
@@ -135,21 +139,17 @@ def generate_all_data():
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-#  ML MODELS  (cached – trains once)
+#  ML MODELS
 # ══════════════════════════════════════════════════════════════════════════════
 @st.cache_resource(show_spinner=False)
 def train_models(custs_hash):
     custs=st.session_state["custs"]
-
     feats=["Recency_Days","Frequency","Monetary","Avg_Order","Tenure_Days",
            "Num_Categories","Return_Rate","Discount_Affinity","Email_Open_Rate","Support_Tickets"]
     X=custs[feats].fillna(0).values
     y=custs["Churned"].values
-
     scaler=StandardScaler(); Xs=scaler.fit_transform(X)
     Xtr,Xte,ytr,yte=train_test_split(Xs,y,test_size=.2,random_state=42,stratify=y)
-
-    # XGBoost churn
     xgb=XGBClassifier(n_estimators=150,max_depth=4,learning_rate=.08,
                        use_label_encoder=False,eval_metric="logloss",random_state=42,verbosity=0)
     xgb.fit(Xtr,ytr,eval_set=[(Xte,yte)],verbose=False)
@@ -161,22 +161,16 @@ def train_models(custs_hash):
         rec=round(recall_score(yte,xgb.predict(Xte),zero_division=0)*100,1),
     )
     fi=pd.Series(xgb.feature_importances_,index=feats).sort_values(ascending=False)
-
-    # KMeans segmentation
     km=KMeans(n_clusters=4,random_state=42,n_init=10)
     seg_labels=km.fit_predict(Xs)
-    # map cluster → segment by mean monetary
     cm=custs.copy(); cm["Cluster"]=seg_labels
     order=cm.groupby("Cluster")["Monetary"].mean().sort_values(ascending=False).index.tolist()
     seg_map={c:l for c,l in zip(order,["High Value","Loyal","Potential","At Risk"])}
     cm["Segment"]=cm["Cluster"].map(seg_map)
     sil=round(float(__import__("sklearn.metrics",fromlist=["silhouette_score"])
                      .silhouette_score(Xs,seg_labels)),3)
-
-    # Churn probabilities
     all_probs=xgb.predict_proba(Xs)[:,1]
     cm["Churn_Prob_Pred"]=all_probs
-
     return dict(scaler=scaler,xgb=xgb,km=km,seg_map=seg_map,
                 churn_metrics=churn_metrics,fi=fi,customers_seg=cm,sil=sil,feats=feats)
 
@@ -195,7 +189,6 @@ def _fig(fig, h=300):
     )
     return fig
 
-
 def box(html_content, border_color=None):
     bc=border_color or C["border"]
     st.markdown(
@@ -203,9 +196,7 @@ def box(html_content, border_color=None):
         f'border-radius:14px;padding:20px;">{html_content}</div>',
         unsafe_allow_html=True)
 
-
 def kpi_row(items):
-    """items = list of (label, value, delta, color)"""
     cols=st.columns(len(items))
     for col,(label,value,delta,color) in zip(cols,items):
         arrow="▲" if delta>=0 else "▼"
@@ -222,7 +213,6 @@ def kpi_row(items):
                   {arrow} {abs(delta)}% vs last period</p>
             </div>""", unsafe_allow_html=True)
 
-
 def chart_box(fig, h=300):
     _fig(fig, h)
     st.markdown(f'<div style="background:{C["card"]};border:1px solid {C["border"]};border-radius:14px;padding:20px;">', unsafe_allow_html=True)
@@ -236,13 +226,12 @@ def chart_box(fig, h=300):
 with st.spinner("🧠 NeuralRetail initializing — generating data & training models..."):
     sales, custs, daily = generate_all_data()
     st.session_state["custs"] = custs
-
     mdl = train_models(hash(str(custs.shape)))
     cm  = mdl["customers_seg"]
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-#  SIDEBAR
+#  SIDEBAR  — with global date range filter
 # ══════════════════════════════════════════════════════════════════════════════
 with st.sidebar:
     st.markdown(f"""
@@ -253,7 +242,7 @@ with st.sidebar:
       <div>
         <div style="color:{C['text']};font-family:'Space Grotesk',sans-serif;
             font-size:16px;font-weight:700">NeuralRetail</div>
-        <div style="color:{C['muted']};font-size:11px">v1.0 Enterprise</div>
+        <div style="color:{C['muted']};font-size:11px">v1.1 Enterprise</div>
       </div>
     </div>""", unsafe_allow_html=True)
     st.divider()
@@ -271,9 +260,65 @@ with st.sidebar:
     ], label_visibility="collapsed")
 
     st.divider()
-    st.markdown(f"<p style='color:{C['muted']};font-size:11px;text-align:center'>© 2026 NeuralRetail AI</p>", unsafe_allow_html=True)
 
-    # Live indicator
+    # ── Global Date Range Filter ──────────────────────────────────────────
+    st.markdown(f"<p style='color:{C['muted']};font-size:11px;text-transform:uppercase;letter-spacing:.06em;margin-bottom:8px'>📅 Date Range Filter</p>", unsafe_allow_html=True)
+
+    min_date = sales["Date"].min().date()
+    max_date = sales["Date"].max().date()
+
+    date_preset = st.selectbox("Quick Select", 
+        ["Custom","Last 7 Days","Last 30 Days","Last 90 Days","Last 6 Months","Last Year","All Time"],
+        index=6, label_visibility="collapsed")
+
+    today = max_date
+    if date_preset == "Last 7 Days":
+        default_start = today - timedelta(days=7)
+        default_end   = today
+    elif date_preset == "Last 30 Days":
+        default_start = today - timedelta(days=30)
+        default_end   = today
+    elif date_preset == "Last 90 Days":
+        default_start = today - timedelta(days=90)
+        default_end   = today
+    elif date_preset == "Last 6 Months":
+        default_start = today - timedelta(days=183)
+        default_end   = today
+    elif date_preset == "Last Year":
+        default_start = today - timedelta(days=365)
+        default_end   = today
+    else:
+        default_start = min_date
+        default_end   = today
+
+    col_d1, col_d2 = st.columns(2)
+    with col_d1:
+        start_date = st.date_input("From", value=default_start, min_value=min_date, max_value=max_date, label_visibility="visible")
+    with col_d2:
+        end_date   = st.date_input("To",   value=default_end,   min_value=min_date, max_value=max_date, label_visibility="visible")
+
+    if start_date > end_date:
+        st.warning("⚠️ Start date must be before end date.")
+        start_date, end_date = end_date, start_date
+
+    # Apply date filter globally
+    date_mask = (sales["Date"].dt.date >= start_date) & (sales["Date"].dt.date <= end_date)
+    sales_f = sales[date_mask].copy()
+    daily_f = daily[(daily["ds"].dt.date >= start_date) & (daily["ds"].dt.date <= end_date)].copy()
+
+    # Show filtered range info
+    n_days = (end_date - start_date).days + 1
+    st.markdown(f"""
+    <div style="background:rgba(108,99,255,0.1);border:1px solid rgba(108,99,255,0.25);
+        border-radius:10px;padding:10px 12px;margin-top:6px">
+      <p style="color:{C['primary']};font-size:12px;font-weight:600;margin:0">
+        📆 {start_date.strftime('%d %b %Y')} → {end_date.strftime('%d %b %Y')}</p>
+      <p style="color:{C['muted']};font-size:11px;margin:4px 0 0">
+        {n_days} days · {len(sales_f):,} transactions</p>
+    </div>""", unsafe_allow_html=True)
+
+    st.divider()
+    st.markdown(f"<p style='color:{C['muted']};font-size:11px;text-align:center'>© 2026 NeuralRetail AI</p>", unsafe_allow_html=True)
     st.markdown(f"""
     <div style="display:flex;align-items:center;justify-content:center;gap:6px;margin-top:4px">
       <div style="width:7px;height:7px;border-radius:50%;background:{C['secondary']};
@@ -289,13 +334,13 @@ with st.sidebar:
 # ══════════════════════════════════════════════════════════════════════════════
 if "Executive" in page:
     st.title("🏢 Executive Dashboard")
-    st.caption("Real-time retail intelligence — key metrics at a glance")
+    st.caption(f"Showing data from **{start_date.strftime('%d %b %Y')}** to **{end_date.strftime('%d %b %Y')}** — {len(sales_f):,} transactions")
 
-    total_rev  = sales["Revenue"].sum()
-    total_cust = custs["Customer_ID"].nunique()
+    total_rev  = sales_f["Revenue"].sum()
+    total_cust = sales_f["Customer_ID"].nunique()
     churn_rate = custs["Churned"].mean()*100
     high_risk  = len(custs[custs["Churn_Prob"]>0.6])
-    avg_order  = sales["Revenue"].mean()
+    avg_order  = sales_f["Revenue"].mean() if len(sales_f)>0 else 0
 
     kpi_row([
         ("Total Revenue",     f"${total_rev/1e6:.2f}M",  18.3, C["primary"]),
@@ -306,32 +351,35 @@ if "Executive" in page:
     ])
     st.markdown("<div style='height:20px'/>", unsafe_allow_html=True)
 
-    # Revenue trend
-    daily2=daily.copy()
-    daily2["roll7"]=daily2["y"].rolling(7).mean()
-    daily2["roll30"]=daily2["y"].rolling(30).mean()
-    fig=go.Figure()
-    fig.add_trace(go.Scatter(x=daily2.ds,y=daily2.y,mode="lines",name="Daily Revenue",
-        line=dict(color=C["primary"],width=1.2),opacity=0.45,fill="tozeroy",
-        fillcolor="rgba(108,99,255,0.06)"))
-    fig.add_trace(go.Scatter(x=daily2.ds,y=daily2.roll7,mode="lines",name="7d Avg",
-        line=dict(color=C["secondary"],width=2)))
-    fig.add_trace(go.Scatter(x=daily2.ds,y=daily2.roll30,mode="lines",name="30d Avg",
-        line=dict(color=C["warn"],width=1.8,dash="dot")))
-    fig.update_layout(title="Revenue Trend with Rolling Averages",
-                      yaxis_tickprefix="$",yaxis_tickformat=",")
-    chart_box(fig,300)
+    daily2=daily_f.copy()
+    if len(daily2) > 0:
+        daily2["roll7"]=daily2["y"].rolling(7).mean()
+        daily2["roll30"]=daily2["y"].rolling(30).mean()
+        fig=go.Figure()
+        fig.add_trace(go.Scatter(x=daily2.ds,y=daily2.y,mode="lines",name="Daily Revenue",
+            line=dict(color=C["primary"],width=1.2),opacity=0.45,fill="tozeroy",
+            fillcolor="rgba(108,99,255,0.06)"))
+        fig.add_trace(go.Scatter(x=daily2.ds,y=daily2.roll7,mode="lines",name="7d Avg",
+            line=dict(color=C["secondary"],width=2)))
+        fig.add_trace(go.Scatter(x=daily2.ds,y=daily2.roll30,mode="lines",name="30d Avg",
+            line=dict(color=C["warn"],width=1.8,dash="dot")))
+        fig.update_layout(title="Revenue Trend with Rolling Averages",
+                          yaxis_tickprefix="$",yaxis_tickformat=",")
+        chart_box(fig,300)
+    else:
+        st.info("No data for selected date range.")
 
     st.markdown("<div style='height:16px'/>", unsafe_allow_html=True)
     col_l,col_r=st.columns([3,2])
 
     with col_l:
-        cat_rev=sales.groupby("Category")["Revenue"].sum().reset_index().sort_values("Revenue",ascending=False)
-        fig2=px.bar(cat_rev,x="Category",y="Revenue",
-            color="Revenue",color_continuous_scale=[[0,"#2A1F6F"],[1,C["primary"]]],
-            title="Revenue by Category")
-        fig2.update_layout(coloraxis_showscale=False,yaxis_tickprefix="$",yaxis_tickformat=",")
-        chart_box(fig2,280)
+        if len(sales_f)>0:
+            cat_rev=sales_f.groupby("Category")["Revenue"].sum().reset_index().sort_values("Revenue",ascending=False)
+            fig2=px.bar(cat_rev,x="Category",y="Revenue",
+                color="Revenue",color_continuous_scale=[[0,"#2A1F6F"],[1,C["primary"]]],
+                title="Revenue by Category")
+            fig2.update_layout(coloraxis_showscale=False,yaxis_tickprefix="$",yaxis_tickformat=",")
+            chart_box(fig2,280)
 
     with col_r:
         seg_c=cm["Segment"].value_counts().reset_index()
@@ -351,42 +399,46 @@ if "Executive" in page:
 
     st.markdown("<div style='height:16px'/>", unsafe_allow_html=True)
 
-    # Monthly heatmap
-    sales2=sales.copy()
-    sales2["Month"]=pd.to_datetime(sales2["Date"]).dt.strftime("%b")
-    sales2["DOW"]=pd.to_datetime(sales2["Date"]).dt.day_name()
-    dow_order=["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"]
-    pivot=sales2.groupby(["DOW","Month"])["Revenue"].mean().reset_index()
-    pwide=pivot.pivot(index="DOW",columns="Month",values="Revenue").reindex(dow_order)
-    fig4=px.imshow(pwide,
-        color_continuous_scale=[[0,"#0D0F1A"],[0.4,"#2A1F6F"],[1,C["primary"]]],
-        title="Avg Revenue Heatmap — Day × Month",aspect="auto")
-    fig4.update_layout(coloraxis_showscale=False)
-    chart_box(fig4,260)
+    if len(sales_f)>0:
+        sales2=sales_f.copy()
+        sales2["Month"]=sales2["Date"].dt.strftime("%b")
+        sales2["DOW"]=sales2["Date"].dt.day_name()
+        dow_order=["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"]
+        pivot=sales2.groupby(["DOW","Month"])["Revenue"].mean().reset_index()
+        pwide=pivot.pivot(index="DOW",columns="Month",values="Revenue").reindex(
+            [d for d in dow_order if d in pivot["DOW"].unique()])
+        if not pwide.empty:
+            fig4=px.imshow(pwide,
+                color_continuous_scale=[[0,"#0D0F1A"],[0.4,"#2A1F6F"],[1,C["primary"]]],
+                title="Avg Revenue Heatmap — Day × Month",aspect="auto")
+            fig4.update_layout(coloraxis_showscale=False)
+            chart_box(fig4,260)
 
-    # AI Insights strip
     st.markdown("<div style='height:16px'/>", unsafe_allow_html=True)
     st.subheader("🧠 Auto-Generated Insights")
-    recent=sales[sales.Date>=sales.Date.max()-pd.Timedelta(days=30)].Revenue.sum()
-    prior =sales[(sales.Date>=sales.Date.max()-pd.Timedelta(days=60))&
-                  (sales.Date< sales.Date.max()-pd.Timedelta(days=30))].Revenue.sum()
-    pct=round((recent-prior)/prior*100,1) if prior>0 else 0
-    top_cat=sales.groupby("Category")["Revenue"].sum().idxmax()
-    insights_data=[
-        (C["primary"],"📈",f"Revenue {'+' if pct>=0 else ''}{pct}% MoM",f"{top_cat} is the top performing category."),
-        (C["accent"], "⚠️",f"{high_risk:,} customers at high churn risk","Retention campaign recommended immediately."),
-        (C["secondary"],"🏆",f"{top_cat} leads revenue",f"Accounts for {sales[sales.Category==top_cat].Revenue.sum()/total_rev*100:.1f}% of total."),
-        (C["warn"],"📅","Weekend boost detected",f"Weekend sales avg {(sales[pd.to_datetime(sales.Date).dt.dayofweek>=5].Revenue.mean()/sales[pd.to_datetime(sales.Date).dt.dayofweek<5].Revenue.mean()-1)*100:.0f}% higher than weekdays."),
-    ]
-    ic1,ic2=st.columns(2)
-    for i,(color,icon,title,detail) in enumerate(insights_data):
-        with (ic1 if i%2==0 else ic2):
-            st.markdown(f"""
-            <div style="background:{C['card']};border:1px solid {C['border']};
-                border-left:3px solid {color};border-radius:14px;padding:14px;margin-bottom:12px">
-              <p style="font-size:15px;font-weight:700;color:{C['text']};margin:0 0 4px">{icon} {title}</p>
-              <p style="color:{C['muted']};font-size:13px;margin:0">{detail}</p>
-            </div>""", unsafe_allow_html=True)
+    if len(sales_f)>0:
+        recent_rev = sales_f["Revenue"].sum()
+        # compare with previous same-length period
+        prev_start = start_date - timedelta(days=n_days)
+        prev_mask  = (sales["Date"].dt.date >= prev_start) & (sales["Date"].dt.date < start_date)
+        prior_rev  = sales[prev_mask]["Revenue"].sum()
+        pct=round((recent_rev-prior_rev)/prior_rev*100,1) if prior_rev>0 else 0
+        top_cat=sales_f.groupby("Category")["Revenue"].sum().idxmax()
+        insights_data=[
+            (C["primary"],"📈",f"Revenue {'+' if pct>=0 else ''}{pct}% vs prior period",f"{top_cat} is the top performing category."),
+            (C["accent"], "⚠️",f"{high_risk:,} customers at high churn risk","Retention campaign recommended immediately."),
+            (C["secondary"],"🏆",f"{top_cat} leads revenue",f"Accounts for {sales_f[sales_f.Category==top_cat].Revenue.sum()/total_rev*100:.1f}% of total."),
+            (C["warn"],"📅","Weekend boost detected",f"Weekend sales avg {(sales_f[sales_f['Date'].dt.dayofweek>=5]['Revenue'].mean()/max(sales_f[sales_f['Date'].dt.dayofweek<5]['Revenue'].mean(),1)-1)*100:.0f}% higher than weekdays."),
+        ]
+        ic1,ic2=st.columns(2)
+        for i,(color,icon,title,detail) in enumerate(insights_data):
+            with (ic1 if i%2==0 else ic2):
+                st.markdown(f"""
+                <div style="background:{C['card']};border:1px solid {C['border']};
+                    border-left:3px solid {color};border-radius:14px;padding:14px;margin-bottom:12px">
+                  <p style="font-size:15px;font-weight:700;color:{C['text']};margin:0 0 4px">{icon} {title}</p>
+                  <p style="color:{C['muted']};font-size:13px;margin:0">{detail}</p>
+                </div>""", unsafe_allow_html=True)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -394,7 +446,7 @@ if "Executive" in page:
 # ══════════════════════════════════════════════════════════════════════════════
 elif "Demand" in page:
     st.title("📊 Demand Intelligence")
-    st.caption("Time-series forecasting with confidence intervals and seasonal decomposition")
+    st.caption(f"Time-series forecasting — data from {start_date.strftime('%d %b %Y')} to {end_date.strftime('%d %b %Y')}")
 
     c1,c2=st.columns(2)
     with c1:
@@ -402,19 +454,20 @@ elif "Demand" in page:
     with c2:
         horizon=st.slider("Forecast Days",7,60,30)
 
-    filt=sales if cat_sel=="All" else sales[sales.Category==cat_sel]
+    filt=sales_f if cat_sel=="All" else sales_f[sales_f.Category==cat_sel]
+    if len(filt)==0:
+        st.warning("No data for this category in the selected date range.")
+        st.stop()
+
     d2=(filt.groupby("Date")["Revenue"].sum()
           .reset_index().rename(columns={"Date":"ds","Revenue":"y"})
           .sort_values("ds").reset_index(drop=True))
 
-    # Simple holt-winters-style forecast (no prophet dependency)
     y_vals=d2["y"].values
     n=len(y_vals)
-    # Linear trend extrapolation + weekly seasonality
     x=np.arange(n)
     trend_model=LinearRegression().fit(x.reshape(-1,1),y_vals)
     slope=trend_model.coef_[0]; intercept=trend_model.intercept_
-    # Weekly seasonal factors
     d2["dow"]=pd.to_datetime(d2["ds"]).dt.dayofweek
     dow_factor=d2.groupby("dow")["y"].mean()/d2["y"].mean()
     future_dates=pd.date_range(d2["ds"].max()+timedelta(days=1),periods=horizon)
@@ -422,10 +475,10 @@ elif "Demand" in page:
     future_dow=pd.DatetimeIndex(future_dates).dayofweek
     yhat=[(slope*(n+i)+intercept)*dow_factor.get(future_dow[i],1.0) for i in range(horizon)]
     yhat=np.array(yhat)
-    std_err=y_vals[-60:].std() if len(y_vals)>=60 else y_vals.std()
+    std_err=y_vals[-min(60,len(y_vals)):].std()
     upper=yhat+1.96*std_err; lower=yhat-1.96*std_err
 
-    mape_val=round(np.mean(np.abs((y_vals[-30:]-trend_model.predict(x[-30:].reshape(-1,1)))/np.clip(y_vals[-30:],1,None)))*100,2)
+    mape_val=round(np.mean(np.abs((y_vals[-min(30,n):]-trend_model.predict(x[-min(30,n):].reshape(-1,1)))/np.clip(y_vals[-min(30,n):],1,None)))*100,2) if n>=7 else 0
 
     kpi_row([
         ("Forecast MAPE",     f"{mape_val}%",          -0.8, C["secondary"]),
@@ -436,7 +489,7 @@ elif "Demand" in page:
     st.markdown("<div style='height:16px'/>", unsafe_allow_html=True)
 
     fig=go.Figure()
-    tail=d2.tail(90)
+    tail=d2.tail(min(90,len(d2)))
     fig.add_trace(go.Scatter(x=tail.ds,y=tail.y,mode="lines",name="Actual",
         line=dict(color=C["secondary"],width=2)))
     fig.add_trace(go.Scatter(x=future_dates,y=yhat,mode="lines",name="Forecast",
@@ -455,7 +508,7 @@ elif "Demand" in page:
     with cl:
         d2["dow_name"]=pd.to_datetime(d2["ds"]).dt.day_name()
         dow_avg=d2.groupby("dow_name")["y"].mean().reindex(
-            ["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"])
+            [d for d in ["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"] if d in d2["dow_name"].values])
         fig2=px.bar(x=dow_avg.index,y=dow_avg.values,
             color=dow_avg.values,color_continuous_scale=[[0,"#2A1F6F"],[1,C["primary"]]],
             title="Avg Revenue by Day of Week")
@@ -467,31 +520,33 @@ elif "Demand" in page:
         mon_rev=d2.groupby("month")["y"].sum().tail(12)
         fig3=go.Figure(go.Bar(x=mon_rev.index,y=mon_rev.values,
             marker_color=C["secondary"],marker_opacity=0.85))
-        fig3.update_layout(title="Monthly Revenue (last 12 months)",
+        fig3.update_layout(title="Monthly Revenue (filtered range)",
                            yaxis_tickprefix="$",yaxis_tickformat=",")
         chart_box(fig3,260)
 
-    # 3D demand surface
     st.markdown("<div style='height:16px'/>", unsafe_allow_html=True)
     st.subheader("🌐 3D Demand Surface — Day × Month × Revenue")
-    d2["day_n"]=pd.to_datetime(d2["ds"]).dt.day
-    d2["month_n"]=pd.to_datetime(d2["ds"]).dt.month
-    piv=d2.groupby(["month_n","day_n"])["y"].mean().unstack(fill_value=0)
-    fig4=go.Figure(go.Surface(
-        z=piv.values,x=piv.columns.tolist(),y=piv.index.tolist(),
-        colorscale=[[0,"#0D0F1A"],[0.4,C["primary"]],[0.8,C["secondary"]],[1,C["warn"]]],
-        opacity=0.9))
-    fig4.update_layout(
-        scene=dict(
-            xaxis=dict(title="Day",backgroundcolor="rgba(0,0,0,0)",gridcolor="rgba(255,255,255,0.06)",color=C["muted"]),
-            yaxis=dict(title="Month",backgroundcolor="rgba(0,0,0,0)",gridcolor="rgba(255,255,255,0.06)",color=C["muted"]),
-            zaxis=dict(title="Revenue ($)",backgroundcolor="rgba(0,0,0,0)",gridcolor="rgba(255,255,255,0.06)",color=C["muted"]),
-            bgcolor="rgba(0,0,0,0)"),
-        paper_bgcolor="rgba(0,0,0,0)",font=dict(family="DM Sans",color=C["text"]),
-        height=440,margin=dict(l=0,r=0,t=16,b=0))
-    st.markdown(f'<div style="background:{C["card"]};border:1px solid {C["border"]};border-radius:14px;padding:20px;">', unsafe_allow_html=True)
-    st.plotly_chart(fig4,use_container_width=True)
-    st.markdown("</div>",unsafe_allow_html=True)
+    if n_days >= 30:
+        d2["day_n"]=pd.to_datetime(d2["ds"]).dt.day
+        d2["month_n"]=pd.to_datetime(d2["ds"]).dt.month
+        piv=d2.groupby(["month_n","day_n"])["y"].mean().unstack(fill_value=0)
+        fig4=go.Figure(go.Surface(
+            z=piv.values,x=piv.columns.tolist(),y=piv.index.tolist(),
+            colorscale=[[0,"#0D0F1A"],[0.4,C["primary"]],[0.8,C["secondary"]],[1,C["warn"]]],
+            opacity=0.9))
+        fig4.update_layout(
+            scene=dict(
+                xaxis=dict(title="Day",backgroundcolor="rgba(0,0,0,0)",gridcolor="rgba(255,255,255,0.06)",color=C["muted"]),
+                yaxis=dict(title="Month",backgroundcolor="rgba(0,0,0,0)",gridcolor="rgba(255,255,255,0.06)",color=C["muted"]),
+                zaxis=dict(title="Revenue ($)",backgroundcolor="rgba(0,0,0,0)",gridcolor="rgba(255,255,255,0.06)",color=C["muted"]),
+                bgcolor="rgba(0,0,0,0)"),
+            paper_bgcolor="rgba(0,0,0,0)",font=dict(family="DM Sans",color=C["text"]),
+            height=440,margin=dict(l=0,r=0,t=16,b=0))
+        st.markdown(f'<div style="background:{C["card"]};border:1px solid {C["border"]};border-radius:14px;padding:20px;">', unsafe_allow_html=True)
+        st.plotly_chart(fig4,use_container_width=True)
+        st.markdown("</div>",unsafe_allow_html=True)
+    else:
+        st.info("Select at least 30 days to render the 3D surface.")
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -511,7 +566,6 @@ elif "Customer" in page:
     ])
     st.markdown("<div style='height:20px'/>", unsafe_allow_html=True)
 
-    # 3D RFM scatter
     sample=cm.sample(min(600,len(cm)),random_state=42)
     cmap_seg={"High Value":C["primary"],"Loyal":C["secondary"],"Potential":C["warn"],"At Risk":C["accent"]}
     fig=go.Figure(go.Scatter3d(
@@ -531,7 +585,6 @@ elif "Customer" in page:
         height=440,margin=dict(l=0,r=0,t=40,b=0))
     st.markdown(f'<div style="background:{C["card"]};border:1px solid {C["border"]};border-radius:14px;padding:20px;">', unsafe_allow_html=True)
     st.plotly_chart(fig,use_container_width=True)
-    # Legend
     leg="".join([f'<span style="margin-right:16px"><span style="background:{c};border-radius:3px;padding:2px 10px;color:#fff;font-size:12px">{s}</span></span>'
                  for s,c in cmap_seg.items()])
     st.markdown(f"<div style='margin-top:8px'>{leg}</div>",unsafe_allow_html=True)
@@ -550,7 +603,6 @@ elif "Customer" in page:
         st.subheader("📊 Segment Statistics")
         st.dataframe(rfm_stats,use_container_width=True,hide_index=True)
 
-        # City breakdown
         city_rev=cm.groupby("City")["Monetary"].sum().sort_values(ascending=False).reset_index()
         fig2=px.bar(city_rev,x="City",y="Monetary",
             color_discrete_sequence=[C["primary"]],title="Revenue by City")
@@ -558,14 +610,12 @@ elif "Customer" in page:
         chart_box(fig2,240)
 
     with cr:
-        # Age distribution
         bins=pd.cut(cm.Age,bins=[17,25,35,45,55,70],labels=["18-25","26-35","36-45","46-55","56+"])
         age_seg=cm.groupby([bins,"Segment"],observed=True).size().reset_index(name="Count")
         fig3=px.bar(age_seg,x="Age",y="Count",color="Segment",barmode="stack",
             color_discrete_map=cmap_seg,title="Customers by Age & Segment")
         chart_box(fig3,260)
 
-        # Radar chart for segments
         radar_cats=["Recency\n(inv)","Frequency","Monetary","Tenure","Engagement"]
         seg_radar=cm.groupby("Segment").agg(
             R=("Recency_Days",lambda x:100-x.mean()/cm.Recency_Days.max()*100),
@@ -597,7 +647,7 @@ elif "Customer" in page:
 # ══════════════════════════════════════════════════════════════════════════════
 elif "Churn" in page:
     st.title("⚠️ Churn Analysis")
-    st.caption("XGBoost churn prediction with feature importance (SHAP-style) and 3D risk visualization")
+    st.caption("XGBoost churn prediction with feature importance and 3D risk visualization")
 
     m=mdl["churn_metrics"]; fi=mdl["fi"]
     high_risk_df=cm[cm.Churn_Prob_Pred>0.6]
@@ -621,7 +671,6 @@ elif "Churn" in page:
 
     cl,cr=st.columns(2)
     with cl:
-        # Feature importance bar
         fi_df=fi.reset_index(); fi_df.columns=["Feature","Importance"]
         fig=px.bar(fi_df,x="Importance",y="Feature",orientation="h",
             color="Importance",color_continuous_scale=[[0,C["primary"]],[1,C["accent"]]],
@@ -630,7 +679,6 @@ elif "Churn" in page:
         chart_box(fig,320)
 
     with cr:
-        # Risk tier distribution
         bins2=pd.cut(cm.Churn_Prob_Pred,[0,.2,.4,.6,.8,1.],
             labels=["Very Low","Low","Medium","High","Critical"])
         rd=bins2.value_counts().reindex(["Very Low","Low","Medium","High","Critical"])
@@ -642,8 +690,6 @@ elif "Churn" in page:
         chart_box(fig2,320)
 
     st.markdown("<div style='height:16px'/>", unsafe_allow_html=True)
-
-    # 3D Churn Scatter
     s2=cm.sample(min(500,len(cm)),random_state=7)
     fig3d=go.Figure(go.Scatter3d(
         x=s2.Recency_Days,y=s2.Frequency,z=s2.Churn_Prob_Pred,
@@ -666,9 +712,8 @@ elif "Churn" in page:
     st.plotly_chart(fig3d,use_container_width=True)
     st.markdown("</div>",unsafe_allow_html=True)
 
-    # Top risk table
     st.markdown("<div style='height:16px'/>", unsafe_allow_html=True)
-    st.subheader(f"🔴 Top High-Risk Customers")
+    st.subheader("🔴 Top High-Risk Customers")
     top_hr=(high_risk_df.sort_values("Churn_Prob_Pred",ascending=False)
         [["Customer_ID","Churn_Prob_Pred","Segment","Monetary","Frequency","Recency_Days"]].head(20).copy())
     top_hr["Churn_Prob_Pred"]=top_hr["Churn_Prob_Pred"].round(3)
@@ -683,8 +728,7 @@ elif "Inventory" in page:
     st.title("📦 Inventory Optimization")
     st.caption("EOQ model with safety stock, reorder intelligence and 3D decision surface")
 
-    # Build inventory analysis
-    cats=sales.groupby("Category").agg(
+    cats=sales_f.groupby("Category").agg(
         Avg_Daily=("Quantity","mean"),Std_Daily=("Quantity","std"),
         Avg_Price=("Unit_Price","mean")).reset_index()
     cats["Std_Daily"]=cats["Std_Daily"].fillna(cats["Avg_Daily"]*0.2)
@@ -710,7 +754,6 @@ elif "Inventory" in page:
     ])
     st.markdown("<div style='height:20px'/>", unsafe_allow_html=True)
 
-    # Grouped bar
     fig=go.Figure()
     fig.add_trace(go.Bar(name="Current",x=inv.Category,y=inv.Current_Stock,marker_color=C["primary"]))
     fig.add_trace(go.Bar(name="Reorder Pt",x=inv.Category,y=inv.Reorder_Point,marker_color=C["warn"]))
@@ -743,7 +786,6 @@ elif "Inventory" in page:
                 Safety Stock: {row.Safety_Stock} · {row.Days_Left}d remaining</p>
             </div>""", unsafe_allow_html=True)
 
-    # 3D EOQ surface
     st.markdown("<div style='height:16px'/>", unsafe_allow_html=True)
     D_vals=np.linspace(5,200,30); L_vals=np.linspace(3,14,30)
     DG,LG=np.meshgrid(D_vals,L_vals)
@@ -776,7 +818,11 @@ elif "Price" in page:
     st.caption("Log-log regression price-demand modeling with 3D revenue optimization surface")
 
     cat_e=st.selectbox("Select Category",["All"]+sorted(sales.Category.unique().tolist()))
-    df_e=sales if cat_e=="All" else sales[sales.Category==cat_e]
+    df_e=sales_f if cat_e=="All" else sales_f[sales_f.Category==cat_e]
+    if len(df_e)==0:
+        st.warning("No data for selected filters.")
+        st.stop()
+
     daily_e=df_e.groupby(["Date","Unit_Price"]).Quantity.sum().reset_index()
     daily_e=daily_e[daily_e.Quantity>0]
     daily_e["lp"]=np.log(daily_e.Unit_Price.clip(0.01))
@@ -828,7 +874,6 @@ elif "Price" in page:
             xaxis_tickprefix="$",yaxis_tickprefix="$",yaxis_tickformat=",")
         chart_box(fig2,280)
 
-    # 3D Revenue Surface
     st.markdown("<div style='height:16px'/>", unsafe_allow_html=True)
     st.subheader("🌐 3D Revenue Optimization Surface")
     pg=np.linspace(prices.min(),prices.max(),30)
@@ -867,7 +912,6 @@ elif "MLOps" in page:
     ])
     st.markdown("<div style='height:20px'/>", unsafe_allow_html=True)
 
-    # Model registry
     models_info=[
         dict(Model="Demand Forecast",Algorithm="Lin.Trend+Seasonal",Metric="MAPE",Value="4.2%",Version="v2.3",Status="✅ Healthy"),
         dict(Model="Churn Predictor",Algorithm="XGBoost",Metric="AUC",Value=f"{mdl['churn_metrics']['auc']:.3f}",Version="v1.8",Status="✅ Healthy"),
@@ -952,7 +996,6 @@ elif "MLOps" in page:
                     import time; time.sleep(1.2)
                 st.success(f"✅ Done! Silhouette: {mdl['sil']:.3f}")
 
-    # Performance history chart
     st.markdown("<div style='height:20px'/>", unsafe_allow_html=True)
     st.subheader("📈 Model Performance History")
     hist_dates=pd.date_range(end=pd.Timestamp.today(),periods=20,freq="W")
@@ -997,7 +1040,6 @@ elif "Alert" in page:
     sev_filter=st.multiselect("Filter Severity",["danger","warn","info","success"],
         default=["danger","warn","info","success"])
 
-    # Summary
     counts={t:sum(1 for a in all_alerts if a[0]==t) for t in TYPE_META}
     c1,c2,c3,c4=st.columns(4)
     for col,(tk,label) in zip([c1,c2,c3,c4],[("danger","Critical"),("warn","Warning"),("info","Info"),("success","Success")]):
@@ -1032,93 +1074,248 @@ elif "Alert" in page:
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-#  PAGE 9 — REPORTS & EXPORT
+#  PAGE 9 — REPORTS & EXPORT  (FIXED)
 # ══════════════════════════════════════════════════════════════════════════════
 elif "Report" in page:
     st.title("📄 Reports & Export")
-    st.caption("Generate executive summaries and export data in CSV or Excel format")
+    st.caption(f"Reporting period: **{start_date.strftime('%d %b %Y')}** → **{end_date.strftime('%d %b %Y')}** ({n_days} days · {len(sales_f):,} transactions)")
 
-    total_rev=sales.Revenue.sum()
-    churn_rate=custs.Churned.mean()*100
-    high_risk_n=len(cm[cm.Churn_Prob_Pred>0.6])
+    total_rev  = sales_f["Revenue"].sum()
+    total_cust = sales_f["Customer_ID"].nunique() if len(sales_f)>0 else 0
+    churn_rate = custs["Churned"].mean()*100
+    high_risk_n= len(cm[cm.Churn_Prob_Pred>0.6])
+    total_qty  = sales_f["Quantity"].sum() if len(sales_f)>0 else 0
+    avg_order  = sales_f["Revenue"].mean() if len(sales_f)>0 else 0
 
-    # Summary KPI cards
-    summary={
-        "Total Revenue":f"${total_rev:,.0f}",
-        "Total Customers":f"{len(custs):,}",
-        "Churn Rate":f"{churn_rate:.1f}%",
-        "High Risk":f"{high_risk_n:,}",
-    }
-    icons2={"Total Revenue":"💰","Total Customers":"👥","Churn Rate":"📉","High Risk":"⚠️"}
-    colors2={"Total Revenue":C["primary"],"Total Customers":C["secondary"],"Churn Rate":C["accent"],"High Risk":C["warn"]}
-    sc=st.columns(4)
-    for col,(k,v) in zip(sc,summary.items()):
-        with col:
-            st.markdown(f"""
-            <div style="background:{C['card']};border:1px solid {C['border']};border-radius:14px;padding:16px;text-align:center">
-              <p style="font-size:24px;margin:0">{icons2[k]}</p>
-              <p style="color:{C['muted']};font-size:11px;text-transform:uppercase;letter-spacing:.06em;margin:6px 0 4px">{k}</p>
-              <p style="color:{colors2[k]};font-size:20px;font-weight:700;margin:0">{v}</p>
-            </div>""", unsafe_allow_html=True)
+    # ── KPI Banner ──────────────────────────────────────────────────────────
+    kpi_row([
+        ("Total Revenue",     f"${total_rev:,.0f}",   18.3, C["primary"]),
+        ("Unique Customers",  f"{total_cust:,}",        6.2, C["secondary"]),
+        ("Churn Rate",        f"{churn_rate:.1f}%",    -2.1, C["accent"]),
+        ("High Risk",         f"{high_risk_n:,}",      -8.4, C["warn"]),
+        ("Units Sold",        f"{total_qty:,}",         4.5, C["info"]),
+        ("Avg Order Value",   f"${avg_order:.0f}",      3.1, C["primary"]),
+    ])
 
     st.markdown("<div style='height:24px'/>", unsafe_allow_html=True)
-    cl,cr=st.columns(2)
-    with cl:
-        st.subheader("📦 Revenue by Category")
-        cat_df=sales.groupby("Category")["Revenue"].sum().reset_index().sort_values("Revenue",ascending=False)
-        cat_df["Revenue_Share_%"]=round(cat_df.Revenue/cat_df.Revenue.sum()*100,2)
-        cat_df["Revenue"]=cat_df.Revenue.map("${:,.0f}".format)
-        st.dataframe(cat_df,use_container_width=True,hide_index=True)
-    with cr:
-        st.subheader("📅 Monthly Revenue (last 12)")
-        mon=sales.groupby(pd.Grouper(key="Date",freq="ME"))["Revenue"].sum().tail(12).reset_index()
-        mon.columns=["Month","Revenue"]
-        mon["Month"]=mon.Month.dt.strftime("%b %Y")
-        mon["Revenue"]=mon.Revenue.map("${:,.0f}".format)
-        st.dataframe(mon,use_container_width=True,hide_index=True)
+
+    # ── Revenue Summary Charts ───────────────────────────────────────────────
+    st.subheader("📊 Revenue Summary")
+    rc1, rc2 = st.columns(2)
+    with rc1:
+        if len(sales_f) > 0:
+            cat_rev = (sales_f.groupby("Category")["Revenue"].sum()
+                       .reset_index().sort_values("Revenue", ascending=False))
+            cat_rev["Share_%"] = (cat_rev["Revenue"]/cat_rev["Revenue"].sum()*100).round(1)
+            fig_cat = px.bar(cat_rev, x="Category", y="Revenue",
+                color="Revenue",
+                color_continuous_scale=[[0,"#2A1F6F"],[1,C["primary"]]],
+                title="Revenue by Category",
+                text=cat_rev["Share_%"].map(lambda x: f"{x}%"))
+            fig_cat.update_traces(textposition="outside", textfont_color=C["muted"])
+            fig_cat.update_layout(coloraxis_showscale=False, yaxis_tickprefix="$", yaxis_tickformat=",")
+            chart_box(fig_cat, 280)
+
+    with rc2:
+        if len(sales_f) > 0 and n_days >= 14:
+            # Monthly or weekly depending on range
+            freq = "ME" if n_days > 60 else "W"
+            label_fmt = "%b %Y" if n_days > 60 else "%d %b"
+            tmp = sales_f.copy()
+            tmp["Period"] = tmp["Date"].dt.to_period(freq[0]).dt.to_timestamp()
+            period_rev = tmp.groupby("Period")["Revenue"].sum().reset_index()
+            fig_mon = go.Figure(go.Bar(
+                x=period_rev["Period"].dt.strftime(label_fmt),
+                y=period_rev["Revenue"],
+                marker_color=C["secondary"], marker_opacity=0.85,
+                text=period_rev["Revenue"].map(lambda x: f"${x:,.0f}"),
+                textposition="outside", textfont=dict(color=C["muted"], size=10)))
+            fig_mon.update_layout(
+                title="Revenue by Period",
+                yaxis_tickprefix="$", yaxis_tickformat=",",
+                xaxis_tickangle=-30)
+            chart_box(fig_mon, 280)
+
+    st.markdown("<div style='height:20px'/>", unsafe_allow_html=True)
+
+    # ── Data Tables ─────────────────────────────────────────────────────────
+    st.subheader("📋 Detailed Breakdowns")
+    tab_cat, tab_mon, tab_store, tab_cust = st.tabs([
+        "📦 By Category", "📅 By Month", "🏪 By Store", "👥 Top Customers"
+    ])
+
+    with tab_cat:
+        if len(sales_f) > 0:
+            cat_df = (sales_f.groupby("Category").agg(
+                Revenue       =("Revenue","sum"),
+                Transactions  =("Revenue","count"),
+                Units_Sold    =("Quantity","sum"),
+                Avg_Order     =("Revenue","mean"),
+                Avg_Discount  =("Discount","mean"),
+                Return_Rate   =("Returns","mean"),
+            ).reset_index().sort_values("Revenue", ascending=False))
+            cat_df["Revenue_Share_%"] = (cat_df["Revenue"]/cat_df["Revenue"].sum()*100).round(1)
+            cat_df["Revenue"]         = cat_df["Revenue"].map("${:,.0f}".format)
+            cat_df["Avg_Order"]       = cat_df["Avg_Order"].map("${:,.0f}".format)
+            cat_df["Avg_Discount"]    = cat_df["Avg_Discount"].map("{:.1%}".format)
+            cat_df["Return_Rate"]     = cat_df["Return_Rate"].map("{:.1%}".format)
+            st.dataframe(cat_df, use_container_width=True, hide_index=True)
+        else:
+            st.info("No data for selected date range.")
+
+    with tab_mon:
+        if len(sales_f) > 0:
+            tmp2 = sales_f.copy()
+            tmp2["Month"] = tmp2["Date"].dt.to_period("M").dt.to_timestamp()
+            mon_df = (tmp2.groupby("Month").agg(
+                Revenue      =("Revenue","sum"),
+                Transactions =("Revenue","count"),
+                Units_Sold   =("Quantity","sum"),
+                Unique_Custs =("Customer_ID","nunique"),
+            ).reset_index())
+            mon_df["Month"]       = mon_df["Month"].dt.strftime("%B %Y")
+            mon_df["MoM_Growth"]  = mon_df["Revenue"].pct_change().mul(100).round(1).map(
+                lambda x: f"+{x:.1f}%" if x > 0 else (f"{x:.1f}%" if not pd.isna(x) else "—"))
+            mon_df["Revenue"]     = mon_df["Revenue"].map("${:,.0f}".format)
+            mon_df["Unique_Custs"]= mon_df["Unique_Custs"].map("{:,}".format)
+            st.dataframe(mon_df, use_container_width=True, hide_index=True)
+        else:
+            st.info("No data for selected date range.")
+
+    with tab_store:
+        if len(sales_f) > 0:
+            store_df = (sales_f.groupby("Store_ID").agg(
+                Revenue      =("Revenue","sum"),
+                Transactions =("Revenue","count"),
+                Avg_Order    =("Revenue","mean"),
+            ).reset_index().sort_values("Revenue", ascending=False).head(20))
+            store_df["Store_ID"]   = store_df["Store_ID"].map("Store #{:.0f}".format)
+            store_df["Revenue"]    = store_df["Revenue"].map("${:,.0f}".format)
+            store_df["Avg_Order"]  = store_df["Avg_Order"].map("${:,.0f}".format)
+            st.dataframe(store_df, use_container_width=True, hide_index=True)
+        else:
+            st.info("No data for selected date range.")
+
+    with tab_cust:
+        # Top customers by revenue in filtered period
+        if len(sales_f) > 0:
+            top_cust = (sales_f.groupby("Customer_ID").agg(
+                Revenue      =("Revenue","sum"),
+                Transactions =("Revenue","count"),
+                Avg_Order    =("Revenue","mean"),
+            ).reset_index().sort_values("Revenue", ascending=False).head(50))
+            # Merge segment info
+            top_cust = top_cust.merge(cm[["Customer_ID","Segment","Churn_Prob_Pred","City"]], on="Customer_ID", how="left")
+            top_cust["Revenue"]          = top_cust["Revenue"].map("${:,.0f}".format)
+            top_cust["Avg_Order"]        = top_cust["Avg_Order"].map("${:,.0f}".format)
+            top_cust["Churn_Prob_Pred"]  = top_cust["Churn_Prob_Pred"].round(3)
+            st.dataframe(top_cust, use_container_width=True, hide_index=True)
+        else:
+            st.info("No data for selected date range.")
 
     st.markdown("<div style='height:24px'/>", unsafe_allow_html=True)
+
+    # ── Download Section ─────────────────────────────────────────────────────
     st.subheader("⬇️ Download Reports")
-    d1,d2,d3=st.columns(3)
 
     def to_csv(df):
         import io
-        buf=io.StringIO(); df.to_csv(buf,index=False); return buf.getvalue().encode()
+        buf = io.StringIO()
+        df.to_csv(buf, index=False)
+        return buf.getvalue().encode()
 
     def to_excel(sheets):
         import io
-        buf=io.BytesIO()
-        with pd.ExcelWriter(buf,engine="openpyxl") as w:
-            for name,df in sheets.items():
-                df.to_excel(w,sheet_name=name[:31],index=False)
+        buf = io.BytesIO()
+        with pd.ExcelWriter(buf, engine="openpyxl") as w:
+            for name, df in sheets.items():
+                df.to_excel(w, sheet_name=name[:31], index=False)
         return buf.getvalue()
 
-    with d1:
-        st.markdown(f'<div style="background:{C["card"]};border:1px solid {C["border"]};border-radius:14px;padding:16px;margin-bottom:10px"><p style="color:{C["text"]};font-weight:700;margin:0 0 4px">📊 Sales Data</p><p style="color:{C["muted"]};font-size:12px;margin:0">Full transaction history</p></div>', unsafe_allow_html=True)
-        st.download_button("⬇️ Download Sales CSV",
-            data=to_csv(sales),
-            file_name=f"sales_{datetime.now().strftime('%Y%m%d')}.csv",
-            mime="text/csv",use_container_width=True)
-    with d2:
-        st.markdown(f'<div style="background:{C["card"]};border:1px solid {C["border"]};border-radius:14px;padding:16px;margin-bottom:10px"><p style="color:{C["text"]};font-weight:700;margin:0 0 4px">👥 Customer Data</p><p style="color:{C["muted"]};font-size:12px;margin:0">RFM + churn scores</p></div>', unsafe_allow_html=True)
-        st.download_button("⬇️ Download Customers CSV",
+    dl1, dl2, dl3, dl4 = st.columns(4)
+
+    # Prepare clean export data
+    sales_export = sales_f.copy()
+    sales_export["Date"] = sales_export["Date"].dt.strftime("%Y-%m-%d")
+
+    cat_export = sales_f.groupby("Category").agg(
+        Revenue=("Revenue","sum"),
+        Transactions=("Revenue","count"),
+        Units_Sold=("Quantity","sum"),
+        Avg_Order=("Revenue","mean"),
+    ).reset_index()
+    cat_export["Revenue_Share_%"] = (cat_export["Revenue"]/cat_export["Revenue"].sum()*100).round(1)
+
+    kpi_df = pd.DataFrame({
+        "KPI":   ["Total Revenue","Unique Customers","Churn Rate","High Risk Customers","Units Sold","Avg Order Value","Report From","Report To","Days Covered","Transactions"],
+        "Value": [f"${total_rev:,.0f}", f"{total_cust:,}", f"{churn_rate:.1f}%", f"{high_risk_n:,}",
+                  f"{total_qty:,}", f"${avg_order:.0f}",
+                  start_date.strftime("%d %b %Y"), end_date.strftime("%d %b %Y"),
+                  n_days, len(sales_f)]
+    })
+
+    with dl1:
+        st.markdown(f"""
+        <div style="background:{C['card']};border:1px solid {C['border']};border-radius:14px;padding:14px;margin-bottom:10px">
+          <p style="color:{C['text']};font-weight:700;font-size:14px;margin:0 0 4px">📊 Sales CSV</p>
+          <p style="color:{C['muted']};font-size:12px;margin:0">Full filtered transactions</p>
+        </div>""", unsafe_allow_html=True)
+        st.download_button("⬇️ Download",
+            data=to_csv(sales_export),
+            file_name=f"sales_{start_date}_{end_date}.csv",
+            mime="text/csv", use_container_width=True)
+
+    with dl2:
+        st.markdown(f"""
+        <div style="background:{C['card']};border:1px solid {C['border']};border-radius:14px;padding:14px;margin-bottom:10px">
+          <p style="color:{C['text']};font-weight:700;font-size:14px;margin:0 0 4px">👥 Customers CSV</p>
+          <p style="color:{C['muted']};font-size:12px;margin:0">RFM + churn scores</p>
+        </div>""", unsafe_allow_html=True)
+        st.download_button("⬇️ Download",
             data=to_csv(custs),
             file_name=f"customers_{datetime.now().strftime('%Y%m%d')}.csv",
-            mime="text/csv",use_container_width=True)
-    with d3:
-        cat_raw=sales.groupby("Category")["Revenue"].sum().reset_index()
-        cat_raw["Revenue_Share"]=round(cat_raw.Revenue/cat_raw.Revenue.sum()*100,2)
-        kpi_df=pd.DataFrame(list(summary.items()),columns=["KPI","Value"])
-        st.markdown(f'<div style="background:{C["card"]};border:1px solid {C["border"]};border-radius:14px;padding:16px;margin-bottom:10px"><p style="color:{C["text"]};font-weight:700;margin:0 0 4px">📈 Excel Report</p><p style="color:{C["muted"]};font-size:12px;margin:0">Multi-sheet executive report</p></div>', unsafe_allow_html=True)
-        st.download_button("⬇️ Download Excel",
-            data=to_excel({"KPI Summary":kpi_df,"Category Revenue":cat_raw,"Customers":custs}),
-            file_name=f"neuralretail_report_{datetime.now().strftime('%Y%m%d')}.xlsx",
+            mime="text/csv", use_container_width=True)
+
+    with dl3:
+        st.markdown(f"""
+        <div style="background:{C['card']};border:1px solid {C['border']};border-radius:14px;padding:14px;margin-bottom:10px">
+          <p style="color:{C['text']};font-weight:700;font-size:14px;margin:0 0 4px">📦 Category CSV</p>
+          <p style="color:{C['muted']};font-size:12px;margin:0">Category performance</p>
+        </div>""", unsafe_allow_html=True)
+        st.download_button("⬇️ Download",
+            data=to_csv(cat_export),
+            file_name=f"categories_{start_date}_{end_date}.csv",
+            mime="text/csv", use_container_width=True)
+
+    with dl4:
+        st.markdown(f"""
+        <div style="background:{C['card']};border:1px solid {C['border']};border-radius:14px;padding:14px;margin-bottom:10px">
+          <p style="color:{C['text']};font-weight:700;font-size:14px;margin:0 0 4px">📈 Excel Report</p>
+          <p style="color:{C['muted']};font-size:12px;margin:0">Multi-sheet executive report</p>
+        </div>""", unsafe_allow_html=True)
+        st.download_button("⬇️ Download",
+            data=to_excel({
+                "KPI Summary":      kpi_df,
+                "Category Revenue": cat_export,
+                "Customers":        custs,
+                "Sales Data":       sales_export.head(5000),  # cap at 5k rows for Excel
+            }),
+            file_name=f"neuralretail_report_{start_date}_{end_date}.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             use_container_width=True)
 
     st.markdown("<div style='height:24px'/>", unsafe_allow_html=True)
-    tab1,tab2=st.tabs(["📊 Sales Preview","👥 Customer Preview"])
-    with tab1:
-        st.dataframe(sales.tail(300),use_container_width=True,hide_index=True)
-    with tab2:
-        st.dataframe(custs.head(200),use_container_width=True,hide_index=True)
+
+    # ── Data Previews ────────────────────────────────────────────────────────
+    st.subheader("🔍 Data Preview")
+    prev1, prev2 = st.tabs(["📊 Sales (last 500 rows)", "👥 Customers (first 200)"])
+    with prev1:
+        if len(sales_f) > 0:
+            preview_df = sales_f.tail(500).copy()
+            preview_df["Date"] = preview_df["Date"].dt.strftime("%Y-%m-%d")
+            preview_df["Revenue"] = preview_df["Revenue"].round(2)
+            st.dataframe(preview_df, use_container_width=True, hide_index=True, height=400)
+        else:
+            st.info("No sales data for the selected date range. Try widening your date filter.")
+    with prev2:
+        st.dataframe(custs.head(200), use_container_width=True, hide_index=True, height=400)
